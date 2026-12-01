@@ -1,0 +1,8 @@
+{
+  "name": "demo-recorder",
+  "version": "0.1.0-beta.1",
+  "license": "GPL-2.0-or-later",
+  "description": "Make product demo videos with Claude: demo site, content, script, validation, 60 fps recording with a drawn cursor, and review, ready for a light editing pass.",
+  "author": { "name": "Automattic" },
+  "keywords": ["demo", "video", "screen-recording", "wordpress", "playwright"]
+}

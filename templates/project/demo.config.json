@@ -1,0 +1,9 @@
+{
+  "name": "Demo set name",
+  "kind": "wordpress",
+  "url": "http://localhost:8881",
+  "site": { "path": "~/Studio/demo-site", "user": "admin", "theme": "twentytwentyfive", "wp": "auto-update" },
+  "aspect": "16:9",
+  "capture": "region",
+  "takes": 2
+}

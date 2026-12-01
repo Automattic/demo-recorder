@@ -1,0 +1,7 @@
+# Big or machine-specific: the recordings themselves, takes in progress, exploration screenshots,
+# the theme snapshot for resets, and the launcher (it points at this machine's plugin folder).
+out/
+.takes/
+site/_pristine/
+demo
+.DS_Store

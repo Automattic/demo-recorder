@@ -1,0 +1,16 @@
+{
+  "name": "demo-recorder",
+  "owner": {
+    "name": "Automattic"
+  },
+  "plugins": [
+    {
+      "name": "demo-recorder",
+      "source": "./",
+      "description": "Make product demo videos with Claude: site, content, script, recording and review."
+    }
+  ],
+  "metadata": {
+    "description": "The demo-recorder Claude Code plugin: product demo videos, end to end."
+  }
+}
