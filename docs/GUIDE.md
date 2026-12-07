@@ -8,7 +8,7 @@ The rules behind every clip are in the [demo video standard](../skills/record-de
 
 You need:
 - a Mac with macOS 14 or later;
-- a Retina main display with room for the recording window: at least 1728 x 1100 points (see "The screen" below);
+- for screen capture: a Retina main display with room for the recording window, at least 1728 x 1100 points (see "The screen" below);
 - Node 20 or later;
 - WordPress Studio, for WordPress demos.
 
@@ -20,7 +20,7 @@ In Claude Code, run:
 /demo-setup
 ```
 
-Claude checks everything and fixes what it can (with your OK). For the rest, it gives you exact steps. Two of those are always yours:
+Claude checks everything and fixes what it can (with your OK). For the rest, it gives you exact steps. Two of those are always yours, and both are only for screen capture. Until they're done, recordings are made headless (see "Screen capture or headless" below):
 
 - **Command line tools.** A system dialog asks you to install them; click Install.
 - **Screen Recording permission.** Expect this the first time. macOS asks whether the app you run Claude in (the Claude app, Terminal, your editor) may record the screen.
@@ -29,6 +29,15 @@ Claude checks everything and fixes what it can (with your OK). For the rest, it 
   3. Quit and reopen the app. This ends the conversation; reopen it and run `/demo-setup` again to carry on.
 
   Later, macOS may ask again from time to time. If its dialog lands in a take, the take fails its checks; click Allow and Claude records again.
+
+### Screen capture or headless
+
+- **Screen capture** (the default) films the browser window on screen. Everything is real, including the system's own dropdown menus, and it can record the WordPress Studio app. It needs the permission above and room on the screen.
+- **Headless** records from inside the browser: the same sharpness and 60 fps, no permission, any display, and you can keep using your Mac during takes. It sees only the web page, so dropdown menus, file pickers and files dragged in from the desktop appear as drawn stand-ins: plain, rounded and dark like the keycaps, clearly part of the demo. Claude lists each one when it hands over the clip.
+
+If screen capture can't run, Claude records headless anyway, then tells you what happened, whether it matters for this demo, and how to finish the setup. For WordPress, where real dropdown menus matter, finishing the setup is usually worth it. For a quick demo of a small feature, headless is often all you need.
+
+While a take records, the recorder keeps your Mac awake, so the screen saver can't spoil it. Keep the lid open.
 
 ### The screen
 

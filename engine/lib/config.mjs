@@ -19,7 +19,10 @@ export const DEFAULTS = {
 	kind: 'web', // 'web' or 'wordpress'
 	url: 'http://localhost:8881',
 	aspect: '16:9',
-	capture: 'region', // 'region' (STANDARD, Capture 6: hands off during takes) or 'window' (only our window, so the person can keep working)
+	// 'region' (STANDARD, Capture 6: hands off during takes), 'window' (only our window, so the person
+	// can keep working), or 'headless' (Chromium's own frames: no screen or permission, web pages only)
+	capture: 'region',
+	headlessFallback: true, // record headless when screen capture can't run here (and say so)
 	takes: 2,
 	length: DEFAULT_LENGTH,
 	site: null, // WordPress: { path, user, theme, wp, cli }
@@ -52,7 +55,7 @@ export function normalise(raw) {
 	c.length = { ...DEFAULT_LENGTH, ...(raw.length || {}) };
 	c.studioApp = { ...DEFAULTS.studioApp, ...(raw.studioApp || {}) };
 	if (!VIEWPORTS[c.aspect]) throw new Error(`aspect must be one of ${Object.keys(VIEWPORTS).join(', ')}, not ${c.aspect}`);
-	if (!['window', 'region'].includes(c.capture)) throw new Error(`capture must be "window" or "region", not ${c.capture}`);
+	if (!['window', 'region', 'headless'].includes(c.capture)) throw new Error(`capture must be "region", "window" or "headless", not ${c.capture}`);
 	if (c.kind === 'wordpress') {
 		if (!c.site?.path) throw new Error('A WordPress project needs site.path in demo.config.json (the Studio site folder).');
 		c.site = { user: 'admin', cli: ['studio', 'wp'], ...c.site, path: expandHome(c.site.path) };

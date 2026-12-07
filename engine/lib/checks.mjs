@@ -112,6 +112,12 @@ export function runChecks(meta, info, { length, file = null } = {}) {
 	// at the frames before each of these clicks, and to name in the notes if it looks wrong.
 	const hover = (meta.hoverReveals || []).map((r) => `${r.el} at ${r1(outputTime(meta, r.at))} s`);
 	add('hover', 'Interaction 7: check what appears on hover', hover.length ? 'warn' : 'pass', hover.length ? `moved to ${hover.length} control${hover.length > 1 ? 's' : ''} hidden until hover: ${hover.join('; ')}. Look at the frames just before: does the cursor seem to aim at something that isn't there yet?` : 'no controls hidden until hover');
+	// Stand-ins (lib/standins.mjs): drawn in place of what the system shows outside the page. Never a
+	// failure, but always listed, so the review names them and nobody takes them for the real UI.
+	const drawn = (meta.standIns || []).map((d) => `${d.what} at ${r1(outputTime(meta, d.at))} s`);
+	if (drawn.length) add('stand-ins', 'Stand-ins: drawn in place of system UI', 'note', `drawn, not recorded: ${drawn.join('; ')}. Say so when sharing the clip.`);
+	const menus = byCode(['native-menu']);
+	if (menus.length) add('native-menu', 'Stand-ins: system menus need take.pickOption()', 'fail', menus.map(([, , m]) => m).join(' '));
 	const typing = byCode(['instant-type', 'paste']);
 	add('typing', 'Interaction 2: human-paced typing', typing.length ? 'warn' : 'pass', typing.map(([, , m]) => m).join(' ') || 'all text typed with take.type()');
 

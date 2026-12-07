@@ -130,6 +130,9 @@ The `take` API:
 | `take.type(text, { cps })` | Rhythm typing. Never `.fill()`, and never `keyboard.type()` for text a person would type. |
 | `take.setValue(field, value)` | Drags the field's slider when it has one; otherwise types the value. Never Tab afterwards. |
 | `take.drag(from, to, { duration })` | A drag. Also `take.sketch(pathFn)` for freehand strokes. |
+| `take.pickOption(select, value)` | Chooses an option in a native `<select>`. Its real menu is drawn by the system, outside the page, so a drawn stand-in shows the options; the page gets the real choice. In a headless take, never `take.click()` a `<select>`: the `native-menu` check fails it. |
+| `take.chooseFile(trigger, file, { others })` | Clicks what opens a file picker; a drawn stand-in lists the file (and `others`); the page gets the real file. |
+| `take.dropFile(target, file, { from })` | Drags a file in from outside the page: the cursor leaves the frame and comes back holding a drawn file card. The page gets real drag events and the file. |
 | `take.wheel(dy, { at })` | Scrolls like a hand. |
 | `take.tapKey('Tab', 'tab')` | Shows a keycap. Also `take.keyShow(name)` and `take.keyHide(name)` around a held key. Keycaps: shift, tab, enter, escape, cmd, option. |
 | `take.pause(ms)` | A varied hold. `take.wait(ms)` is an exact wait. |
@@ -160,7 +163,18 @@ The `ctx` helpers:
 - **What a take is:** reset → setup → cursor start → still start → steps → clean end → still end, up to `takes` times until there are no dropped frames. Then it encodes, runs the checks and writes the review files.
 - **Re-records:** they reuse the last take's seed and cursor start, so timing and path stay the same. Use `--fresh` for a new start.
 - **Hands off:** region capture (the default) records the screen where the window is, so nobody may use the Mac while a take runs; say so before the first take (STANDARD, Capture 6). If the person has to keep working, use window capture (`--capture window`, or `"capture": "window"` in `demo.config.json`). It records only the browser window, even when something covers it. Either way, the foreign-UI check compares the first frame with the page, and fails the take if anything else shows.
+- **Headless capture** (`--capture headless`, or `"capture": "headless"`): Chromium sends its own frames, so it needs no Screen Recording permission and no particular display, and the person can keep using the Mac. It records the page only: no Studio app, no browser chrome, and the system's own UI (dropdown menus, file pickers, files dragged in) only as stand-ins.
+- **Stand-ins** are drawn in post in the keycaps' style: abstract and plain, so they read as part of the demo and not as any operating system. The recorder lists each one in the checks; name them in NOTES.md and in the hand-off.
+- **Awake:** while it records, the recorder keeps the Mac awake: no display sleep, so no screen saver or lock, and no idle sleep. It lets go when the run ends. Nothing to install. It can't stop a closed lid, and it can't stop someone locking the screen by hand, which spoils a screen-capture take (a headless take carries on).
+- **Headless fallback:** when screen capture can't run (no Screen Recording permission, too little room on the main display, no capture helper), the recorder records headless on its own and flags it in the checks (`capture-fallback`); the fixes are in the `.take.json` under `fallback`. After such a take, review it as usual, then tell the person, in plain words:
+  1. that it was recorded headless, and why (the first line of each problem);
+  2. what that means for this clip: which stand-ins appear (the `stand-ins` note), and anything the script needs that headless can't show (the Studio app, browser chrome);
+  3. your recommendation: carry on headless when the stand-ins don't matter (a small feature, a page without dropdowns or file pickers); finish the setup when they do (WordPress screens with dropdown menus whose real look matters, or AI demos in Studio, which need screen capture);
+  4. the full setup steps from the `fallback` fixes, including the restart for the permission, and that the restart ends the conversation, so they come back and say "record again".
+
+  Then let them choose. Don't ask before the first take: the clip helps them decide. The fallback never applies when screen capture was asked for by name (`--capture region`, `"headlessFallback": false`) or the clip drives the Studio app: then the recorder stops with the fixes.
 - **If capture fails** with a permission error, see /demo-setup's Screen Recording step.
+- **Never work around the recorder.** If it can't record, stop and tell the person why and what fixes it. Don't write your own recording script, don't loop screenshots into a video, don't stitch frames by hand, don't record any other way. A clip made outside the engine skips the standard and its checks. No clip is better than a hacked one.
 
 ## 7. Review (before showing anything)
 
@@ -176,7 +190,7 @@ The `ctx` helpers:
    - a selection or toolbar spoiling the last frame;
    - colour contrast.
 4. Fix the setup or the clip and re-record if a flaw is fixable. One or two takes, then show the person what you have.
-5. Turn `review/NOTES.draft.md` into `review/NOTES.md`: fill in the story, mark every rule Pass or Waived (with the reason), and list the flaws.
+5. Turn `review/NOTES.draft.md` into `review/NOTES.md`: fill in the story, mark every rule Pass or Waived (with the reason), and list the flaws. If there's a `stand-ins` note, list each stand-in under the flaws to name, so nobody takes it for the real UI.
 
 ## 8. Hand-off
 

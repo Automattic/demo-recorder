@@ -28,7 +28,7 @@ Show the result as a short checklist: one line per item, ✓ for ok, ✗ for mis
 
 ## 2. Fix, in this order
 
-Work through the missing items top to bottom; later ones depend on earlier ones. Do the `claude` steps yourself, after one OK from the person for the lot (say what each will download or install, and roughly how big it is). Give the `person` steps as exact, numbered instructions, then wait.
+Work through the missing items top to bottom; later ones depend on earlier ones. Four items are only for screen capture: `clt`, `capture`, `display` and `permission`. Without them the recorder still works: it records headless (from inside the browser, web pages only, with drawn stand-ins for dropdown menus, file pickers and file drags). Offer them, explain that screen capture is the more faithful way (real dropdown menus; the only way to record the Studio app for AI demos), and let the person choose to do them now or later. Do the `claude` steps yourself, after one OK from the person for the lot (say what each will download or install, and roughly how big it is). Give the `person` steps as exact, numbered instructions, then wait.
 
 | Item | What to do |
 | --- | --- |
@@ -60,7 +60,7 @@ Optional extras:
 
 ## 3. Confirm
 
-Run the check again. When every required item is ok, say "Ready to record", and mention the optional items left only if they matter for what the person wants to make. If a demo project is open (a `demo.config.json` here or above), also run `node "${CLAUDE_PLUGIN_ROOT}/engine/doctor.mjs" --quiet --project` to refresh its `./demo` launcher.
+Run the check again. When every required item is ok, say "Ready to record". If a screen-capture item is still missing, say "Ready to record headless" instead, name what screen capture still needs, and say the recorder will fall back to headless until then. Mention the other optional items left only if they matter for what the person wants to make. If a demo project is open (a `demo.config.json` here or above), also run `node "${CLAUDE_PLUGIN_ROOT}/engine/doctor.mjs" --quiet --project` to refresh its `./demo` launcher.
 
 Later, macOS (15 and newer) may ask again from time to time whether the app may keep recording the screen. If that dialog appears during a take, the recorder's foreign-UI check fails that take: the person clicks **Allow**, and you record again.
 

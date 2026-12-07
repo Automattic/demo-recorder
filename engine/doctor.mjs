@@ -16,25 +16,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findProjectRoot, loadProject, VIEWPORTS } from './lib/config.mjs';
+import { mainDisplay, displayFits, testCapture, DISPLAY_FIX, permissionFix, hostApp } from './lib/screencap.mjs';
 
-// The app macOS asks about: the one that runs Claude (and so this process). Screen Recording
-// permission belongs to it, not to node or the capture helper.
-function hostApp() {
-	const id = process.env.__CFBundleIdentifier || '';
-	const known = {
-		'com.anthropic.claudefordesktop': 'Claude',
-		'com.apple.Terminal': 'Terminal',
-		'com.googlecode.iterm2': 'iTerm',
-		'com.mitchellh.ghostty': 'Ghostty',
-		'dev.warp.Warp-Stable': 'Warp',
-		'com.microsoft.VSCode': 'Visual Studio Code',
-		'com.todesktop.230313mzl4w4u92': 'Cursor',
-		'dev.zed.Zed': 'Zed',
-	};
-	if (known[id]) return known[id];
-	if (/^jetbrains|^com\.jetbrains/i.test(id)) return 'your JetBrains IDE';
-	return process.env.TERM_PROGRAM || id || 'the app running Claude';
-}
 
 const ENGINE = path.dirname(fileURLToPath(import.meta.url));
 const SCK_SRC = path.join(ENGINE, 'tools/sck-record.swift');
@@ -114,8 +97,11 @@ if (!stopHere) {
 	// Command line tools (swiftc).
 	const clt = run('xcode-select', ['-p']);
 	const swiftc = which('swiftc');
-	add('clt', 'Xcode command line tools', clt.ok && swiftc ? 'ok' : 'missing', clt.ok ? `${clt.out}` : 'not installed',
-		'Run `xcode-select --install` (with the person’s OK). A system dialog opens; the person clicks Install and waits for it to finish.', 'person');
+	// Screen capture is optional: without it the recorder records headless (web pages only). These
+	// checks say what screen capture needs, but never block "ready".
+	const SCREEN = ' Only for screen capture: without it, the recorder records headless (web pages only).';
+	add('clt', 'Xcode command line tools (screen capture)', clt.ok && swiftc ? 'ok' : 'missing', clt.ok ? `${clt.out}` : 'not installed',
+		'Run `xcode-select --install` (with the person’s OK). A system dialog opens; the person clicks Install and waits for it to finish.' + SCREEN, 'person', false);
 
 	// Node 20+.
 	const nodeMajor = +process.versions.node.split('.')[0];
@@ -146,51 +132,24 @@ if (!stopHere) {
 
 	// The capture helper.
 	const built = exists(SCK_BIN) && fs.statSync(SCK_BIN).mtimeMs >= fs.statSync(SCK_SRC).mtimeMs;
-	add('capture', 'Screen capture helper', built ? 'ok' : 'missing', built ? 'compiled' : 'not compiled yet', '`node doctor.mjs --fix capture` (compiles tools/sck-record.swift with swiftc; a few seconds).', 'claude');
+	add('capture', 'Screen capture helper', built ? 'ok' : 'missing', built ? 'compiled' : 'not compiled yet', '`node doctor.mjs --fix capture` (compiles tools/sck-record.swift with swiftc; a few seconds; needs the command line tools).' + SCREEN, 'claude', false);
 
 	if (built) {
-		// Display: 2x, and room for the window.
-		const d = run(SCK_BIN, ['--display']).out.match(/display (\d+) (\d+) ([\d.]+)/);
+		// Display: 2x, and room for the window on the main display (the one with the menu bar).
+		const d = mainDisplay();
 		if (d) {
-			const [w, h, scale] = [+d[1], +d[2], +d[3]];
-			// The page plus the browser's title and tool bars and the menu bar. The window always opens
-			// on the main display (the one with the menu bar), whatever else is connected.
-			const fits = (v) => w >= v.width && h >= v.height + 125;
-			const ok169 = scale >= 2 && fits(VIEWPORTS['16:9']);
-			const ok43 = scale >= 2 && fits(VIEWPORTS['4:3']);
-			add('display', 'A Retina main display with room for the recording window', ok169 ? 'ok' : ok43 ? 'warn' : 'missing',
-				`main display ${w} x ${h} points at ${scale}x` + (ok169 ? '' : ok43 ? ': room for 4:3 clips only' : ': too small to record'),
-				scale < 2
-					? 'Record on a Retina (2x) display: make a Retina display the main one (System Settings → Displays → Use as → Main display).'
-					: 'The recording window needs a main display of at least 1728 x 1100 points for 16:9 (1296 x 1100 for 4:3). Either make the larger display the main one (System Settings → Displays → select it → Use as → Main display), or on a MacBook choose a larger size in System Settings → Displays (“More Space”). A 14-inch MacBook Pro needs “More Space” (1800 x 1169); a 16-inch one fits at its default size.',
-				'person', false);
+			const ok169 = displayFits(d, VIEWPORTS['16:9']);
+			const ok43 = displayFits(d, VIEWPORTS['4:3']);
+			add('display', 'A Retina main display with room for the recording window (screen capture)', ok169 ? 'ok' : ok43 ? 'warn' : 'missing',
+				`main display ${d.width} x ${d.height} points at ${d.scale}x` + (ok169 ? '' : ok43 ? ': room for 4:3 clips only' : ': too small for screen capture'),
+				DISPLAY_FIX + SCREEN, 'person', false);
 		}
 
 		// Screen Recording permission: a 1-second test capture.
-		const tmp = path.join(os.tmpdir(), `demo-recorder-test-${process.pid}.mov`);
-		const perm = await new Promise((resolve) => {
-			const p = spawn(SCK_BIN, ['--x', '0', '--y', '0', '--w', '64', '--h', '64', '--out', tmp], { stdio: ['pipe', 'pipe', 'pipe'] });
-			let out = '';
-			let err = '';
-			let got = false;
-			p.stdout.on('data', (b) => {
-				out += b;
-				if (!got && out.includes('frame ')) {
-					got = true;
-					setTimeout(() => p.stdin.write('q\n'), 1000);
-				}
-			});
-			p.stderr.on('data', (b) => (err += b));
-			const timer = setTimeout(() => p.kill('SIGKILL'), 6000);
-			p.on('exit', () => {
-				clearTimeout(timer);
-				fs.rmSync(tmp, { force: true });
-				resolve({ ok: got, err: err.trim() });
-			});
-		});
+		const perm = await testCapture();
 		const host = hostApp();
-		add('permission', 'Screen Recording permission', perm.ok ? 'ok' : 'missing', perm.ok ? `a test capture worked (granted to ${host})` : `the test capture failed${perm.err ? `: ${perm.err.split('\n')[0]}` : ''}`,
-			`The first capture makes macOS ask whether ${host} may record the screen. If a dialog appeared, the person chooses Open System Settings; otherwise they open System Settings → Privacy & Security → Screen & System Audio Recording. They turn it on for ${host} (adding it with + if it isn’t listed), then quit and reopen ${host}, because macOS only applies the permission on restart. Quitting ends this conversation: afterwards they reopen it (or start a new one) and run /demo-setup again.`, 'person');
+		add('permission', 'Screen Recording permission (screen capture)', perm.ok ? 'ok' : 'missing', perm.ok ? `a test capture worked (granted to ${host})` : `the test capture failed${perm.err ? `: ${perm.err.split('\n')[0]}` : ''}`,
+			permissionFix(host) + SCREEN, 'person', false);
 	}
 
 	if (wordpress) {
@@ -230,14 +189,18 @@ if (project?.error) add('project', 'demo.config.json', 'missing', project.error,
 
 const todo = checks.filter((c) => c.status === 'missing' && c.required);
 const optional = checks.filter((c) => (c.status === 'missing' || c.status === 'warn') && !c.required);
+// Screen capture is ready only when its four checks are; otherwise recordings fall back to headless.
+const SCREEN_IDS = ['clt', 'capture', 'display', 'permission'];
+const screenTodo = checks.filter((c) => SCREEN_IDS.includes(c.id) && c.status === 'missing');
+const screenReady = !screenTodo.length && SCREEN_IDS.every((id) => checks.some((c) => c.id === id));
 if (flag('--json')) {
-	console.log(JSON.stringify({ engine: ENGINE, project: projectRoot, kind: kind || 'both', ready: !todo.length, checks }, null, 1));
+	console.log(JSON.stringify({ engine: ENGINE, project: projectRoot, kind: kind || 'both', ready: !todo.length, screenCapture: screenReady, checks }, null, 1));
 } else if (flag('--quiet')) {
-	if (!todo.length) console.log(`demo-recorder: ready${optional.length ? ` (optional: ${optional.map((c) => c.need).join('; ')})` : ''}`);
+	if (!todo.length) console.log(`demo-recorder: ready${screenReady ? '' : ' (headless only: screen capture needs ' + screenTodo.map((c) => c.need.replace(/ \(screen capture\)/, '')).join('; ') + ')'}${optional.filter((c) => !SCREEN_IDS.includes(c.id)).length ? ` (optional: ${optional.filter((c) => !SCREEN_IDS.includes(c.id)).map((c) => c.need).join('; ')})` : ''}`);
 	else for (const c of todo) console.log(`needs: ${c.need}: ${c.detail}. Fix: ${c.fix}`);
 } else {
 	const mark = { ok: '✓', missing: '✗', warn: '!', ask: '?', skip: '-' };
 	for (const c of checks) console.log(`${mark[c.status]} ${c.need}: ${c.detail}${c.status !== 'ok' && c.fix ? `\n    → ${c.fix}` : ''}`);
-	console.log(todo.length ? `\n${todo.length} required item(s) to do.` : '\nReady to record.');
+	console.log(todo.length ? `\n${todo.length} required item(s) to do.` : screenReady ? '\nReady to record.' : `\nReady to record headless (web pages only, with stand-ins for system menus and file pickers). Screen capture also needs: ${screenTodo.map((c) => c.need.replace(/ \(screen capture\)/, '')).join('; ')}.`);
 }
 process.exit(todo.length ? 1 : 0);

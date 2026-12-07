@@ -13,6 +13,7 @@ import { runChecks, foreignUi, activitySpan } from '../engine/lib/checks.mjs';
 import { parseStandard } from '../engine/lib/notes.mjs';
 import { lastJson, identityIssues } from '../engine/lib/wordpress.mjs';
 import { ffmpegBin } from '../engine/lib/ff.mjs';
+import { menuLayout, rowAt, alphaAt, litRow, FADE_IN, FADE_OUT, ROW_H } from '../engine/lib/standins.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'demo-recorder-test-'));
@@ -41,6 +42,8 @@ test('config: viewports, defaults and errors', () => {
 	assert.deepEqual(lengthRange(c, { type: 'ai' }), [30, 45]);
 	assert.deepEqual(lengthRange(c, { length: [20, 50] }), [20, 50]);
 	assert.throws(() => normalise({ aspect: '1:1' }), /aspect/);
+	assert.equal(normalise({ capture: 'headless' }).capture, 'headless');
+	assert.throws(() => normalise({ capture: 'screen' }), /capture/);
 	assert.throws(() => normalise({ kind: 'wordpress' }), /site.path/);
 	const wp = normalise({ kind: 'wordpress', site: { path: '~/Studio/x' } });
 	assert.equal(wp.site.path, path.join(os.homedir(), 'Studio/x'));
@@ -185,4 +188,43 @@ test('the guide covers every section and rule headline of the standard', () => {
 	const p3 = std.match(/^## Part 3: (.+)$/m);
 	if (p3 && !guide.includes(p3[1].replace(/^the /, 'The '))) missing.push(`part 3: ${p3[1]}`);
 	assert.deepEqual(missing, []);
+});
+
+test('stand-in menus open below their control, flip above near the bottom, and stay in frame', () => {
+	const viewport = { width: 1728, height: 972 };
+	const widths = [60, 120, 90];
+	const below = menuLayout({ anchor: { x: 100, y: 200, width: 300, height: 40 }, widths, viewport });
+	assert.equal(below.box.y, 248);
+	assert.equal(below.box.w, 300, 'as wide as the control');
+	assert.equal(below.rows.length, 3);
+	assert.equal(below.rows[1].y - below.rows[0].y, ROW_H);
+	const above = menuLayout({ anchor: { x: 100, y: 880, width: 300, height: 40 }, widths, viewport });
+	assert.ok(above.box.y + above.box.h <= 880, 'opens above when there is no room below');
+	const edge = menuLayout({ anchor: { x: 1650, y: 200, width: 200, height: 40 }, widths, viewport });
+	assert.ok(edge.box.x + edge.box.w <= viewport.width - 16, 'pulled back inside the frame');
+	const centred = menuLayout({ anchor: null, widths, viewport, icon: true, minWidth: 360 });
+	assert.equal(centred.box.x, (viewport.width - centred.box.w) / 2);
+	assert.equal(centred.box.w, 360);
+});
+
+test('stand-ins fade in and out, and light the row under the cursor until the click', () => {
+	const { rows } = menuLayout({ anchor: { x: 100, y: 200, width: 300, height: 40 }, widths: [60, 60, 60], viewport: { width: 1728, height: 972 } });
+	const ov = { t0: 10, t1: 12, rows, chosen: 2, clickAt: 11.5 };
+	assert.equal(alphaAt(ov, 9.9), 0);
+	assert.ok(Math.abs(alphaAt(ov, 10 + FADE_IN / 2) - 0.5) < 1e-9);
+	assert.equal(alphaAt(ov, 11), 1);
+	assert.ok(alphaAt(ov, 12 + FADE_OUT + 0.01) === 0);
+	const mid = (r) => [r.x + 20, r.y + r.h / 2];
+	assert.equal(rowAt(rows, [5, 5]), -1);
+	assert.equal(litRow(ov, 11, mid(rows[0])), 0, 'the row under the cursor');
+	assert.equal(litRow(ov, 11.6, mid(rows[0])), 2, 'the chosen row stays lit after the click');
+});
+
+test('stand-ins are always listed for the review; a clicked <select> in a headless take fails', () => {
+	const listed = byId(runChecks(fakeTake({ standIns: [{ at: 1004, what: 'the menu of the "Category" dropdown' }] }), info, {}));
+	assert.equal(listed['stand-ins'].status, 'note');
+	assert.match(listed['stand-ins'].detail, /Category.*at 4 s/);
+	assert.equal(byId(runChecks(fakeTake(), info, {}))['stand-ins'], undefined, 'no stand-ins, no line');
+	const menu = byId(runChecks(fakeTake({ warnings: [[1003, 'native-menu', 'Clicked a dropdown']] }), info, {}));
+	assert.equal(menu['native-menu'].status, 'fail');
 });

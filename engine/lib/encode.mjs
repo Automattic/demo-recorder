@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ffmpegBin, ffprobeBin } from './ff.mjs';
+import { renderStandIns, drawStandIns } from './standins.mjs';
 
 const ff = (args) => execFileSync(ffmpegBin(), ['-hide_banner', '-loglevel', 'error', '-y', ...args], { stdio: ['ignore', 'inherit', 'inherit'] });
 
@@ -162,7 +163,8 @@ function blend(frame, W, H, sprite, x0, y0, opacity = 1) {
 	}
 }
 
-// macOS screen-capture takes (ScreenCaptureKit): a sparse capture plus the cursor track.
+// A take is a sparse capture (ScreenCaptureKit's capture.mov, or headless frames listed in
+// frames.ffconcat) plus the cursor track and any stand-ins.
 // ffmpeg makes a constant 60 fps timeline and trims it; Node draws the cursor onto each frame at
 // its exact position; a second ffmpeg encodes. (ffmpeg's own sendcmd + overlay applied positions
 // in uneven batches: a cursor moving 10 px per frame came out as 0 20 10 0 30 0 0 ...)
@@ -177,11 +179,15 @@ export async function encodeTake(meta, dir, out) {
 	// ScreenCaptureKit only sends a frame when something changes, so first make a constant 60 fps
 	// timeline (fps repeats frames across still stretches; tpad extends the still ending), then
 	// trim it. Seeking into the sparse capture instead lost part of the opening still.
-	// macOS rounds the window's bottom corners; CORNER_PATCH covers them (see above).
+	// macOS rounds the window's bottom corners; CORNER_PATCH covers them (see above). Headless
+	// frames are the page alone: nothing to cover.
+	const headless = meta.file.endsWith('.ffconcat');
 	const graph = `[0:v]fps=${fps}:round=near,tpad=stop_mode=clone:stop_duration=6,` +
-		`trim=start=${ss.toFixed(4)}:duration=${dur.toFixed(4)},setpts=PTS-STARTPTS,${CORNER_PATCH},` +
+		`trim=start=${ss.toFixed(4)}:duration=${dur.toFixed(4)},setpts=PTS-STARTPTS,${headless ? '' : CORNER_PATCH + ','}` +
 		`scale=in_color_matrix=bt709:in_range=tv:flags=accurate_rnd+full_chroma_int,format=rgb24[v]`;
-	const dec = spawn(ffmpegBin(), ['-hide_banner', '-loglevel', 'error', '-i', path.join(dir, meta.file), '-filter_complex', graph, '-map', '[v]', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { stdio: ['ignore', 'pipe', 'inherit'] });
+	const input = headless ? ['-f', 'concat', '-safe', '0', '-i', path.join(dir, meta.file)] : ['-i', path.join(dir, meta.file)];
+	const standIns = await renderStandIns(meta.overlays);
+	const dec = spawn(ffmpegBin(), ['-hide_banner', '-loglevel', 'error', ...input, '-filter_complex', graph, '-map', '[v]', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { stdio: ['ignore', 'pipe', 'inherit'] });
 	const enc = spawn(ffmpegBin(), ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${W}x${H}`, '-r', String(fps), '-i', '-',
 		'-vf', 'scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int', ...MASTER, out], { stdio: ['pipe', 'inherit', 'inherit'] });
 	const encDone = new Promise((res, rej) => enc.on('exit', (c) => (c === 0 ? res() : rej(new Error('encode failed: ' + c)))));
@@ -206,6 +212,8 @@ export async function encodeTake(meta, dir, out) {
 				continue;
 			}
 			const pos = cursorAt(meta.cursor.track, T);
+			// Stand-ins sit under the cursor; keycaps stay on top of everything.
+			drawStandIns(frame, W, H, meta.overlays, standIns, T, pos, blend);
 			if (pos) {
 				const sprite = pressedAt(meta.cursor.presses, T) ? sprites.down : sprites.up;
 				blend(frame, W, H, sprite, Math.round(pos[0] * 2 - HOTSPOT), Math.round(pos[1] * 2 - HOTSPOT));

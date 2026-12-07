@@ -12,10 +12,10 @@
 //   --seed N           a specific seed (implies --fresh)
 //   --from-take FILE   reuse the seed and cursor start from that take's .take.json
 //   --aspect 4:3       override the clip's or project's aspect ratio
-//   --capture region   record a screen region instead of only our window
+//   --capture MODE     region, window or headless (overrides the clip and project)
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { loadProject, viewportFor, lengthRange, seedFor } from './lib/config.mjs';
 import { Take } from './lib/take.mjs';
@@ -23,6 +23,7 @@ import { encodeTake, outputTime, probe, contactSheet, grab } from './lib/encode.
 import { runChecks, frameGaps, failed, formatChecks, foreignUi } from './lib/checks.mjs';
 import { WordPressSite, lastJson, identityIssues } from './lib/wordpress.mjs';
 import { writeNotesDraft } from './lib/notes.mjs';
+import { screenProblems } from './lib/screencap.mjs';
 import * as studioApp from './lib/studio.mjs';
 
 const ENGINE = path.dirname(fileURLToPath(import.meta.url));
@@ -32,11 +33,18 @@ const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
 const VALUED = ['--takes', '--seed', '--from-take', '--aspect', '--capture'];
 const name = args.find((a, i) => !a.startsWith('--') && !VALUED.includes(args[i - 1]));
 if (!name) {
-	console.error('Usage: record.mjs <clip> [--rehearse] [--takes N] [--fresh] [--seed N] [--from-take FILE] [--aspect 4:3] [--capture region]');
+	console.error('Usage: record.mjs <clip> [--rehearse] [--takes N] [--fresh] [--seed N] [--from-take FILE] [--aspect 4:3] [--capture region|window|headless]');
 	process.exit(1);
 }
 
 const { root, config } = loadProject();
+
+// Keep the Mac awake for the whole run: no display sleep (which also keeps the screen saver and its
+// lock away) and no idle sleep. A screen-capture take would record the screen saver or stop
+// getting frames; any take stops if the Mac sleeps. caffeinate lets go by itself when this process
+// ends, and touches nothing else (a mouse jiggler moves the real pointer, which can hover the page).
+// It can't stop a closed lid.
+if (process.platform === 'darwin') spawn('caffeinate', ['-dims', '-w', String(process.pid)], { stdio: 'ignore' }).on('error', () => {}).unref();
 const clipFile = [name, path.join(root, 'clips', name), path.join(root, 'clips', `${name}.mjs`)].map((p) => path.resolve(root, p)).find((p) => fs.existsSync(p) && fs.statSync(p).isFile());
 if (!clipFile) throw new Error(`No clip "${name}" in ${path.join(root, 'clips')}`);
 const mod = await import(pathToFileURL(clipFile).href);
@@ -105,7 +113,26 @@ if (opt('--seed')) seed = +opt('--seed');
 
 const aspect = opt('--aspect') || clip.aspect || config.aspect;
 const viewport = viewportFor(aspect);
-const capture = opt('--capture') || clip.capture || config.capture;
+let capture = opt('--capture') || clip.capture || config.capture;
+// Screen capture needs the Screen Recording permission, room on the main display and the compiled
+// helper. When it can't run here, the take records headless instead and says so, unless screen
+// capture was asked for by name (--capture, or headlessFallback: false) or the clip records the
+// Studio app, which only screen capture can do: then it stops, with the fixes.
+let fallback = null;
+if (capture !== 'headless') {
+	const problems = await screenProblems(viewport);
+	if (problems.length) {
+		const list = problems.map((p) => `  - ${p.detail}.${p.fix ? `\n    Fix: ${p.fix}` : ''}`).join('\n');
+		const stop = clip.studio ? 'This clip records the WordPress Studio app, which needs screen capture' : opt('--capture') || config.headlessFallback === false ? `Screen capture (${capture}) was asked for` : null;
+		if (stop) {
+			console.error(`${stop}, and it can't run here:\n${list}${clip.studio ? '' : '\nOr record headless: --capture headless.'}`);
+			process.exit(3);
+		}
+		fallback = { from: capture, problems };
+		console.warn(`Screen capture can't run here, so this take records headless:\n${list}`);
+		capture = 'headless';
+	}
+}
 const maxTakes = rehearse ? 1 : +opt('--takes', config.takes);
 const takesDir = path.join(root, '.takes', slug);
 const rehearseDir = path.join(outDir, 'rehearsal');
@@ -128,7 +155,7 @@ for (let n = 1; n <= maxTakes; n++) {
 		await take.startCapture(dir);
 		if (rehearse) await take.page.screenshot({ path: path.join(rehearseDir, 'start.png') });
 		// What the page alone looks like right now, to spot anything else in the captured frames.
-		else if (!clip.studio) {
+		else if (!clip.studio && capture !== 'headless') {
 			take.pageShotAt = Date.now() / 1000;
 			await take.page.screenshot({ path: path.join(dir, 'page-start.png') }).catch(() => (take.pageShotAt = null));
 		}
@@ -172,6 +199,8 @@ if (rehearse) {
 		warnings: meta.warnings.map(([t, c, m]) => [+(t - meta.start).toFixed(2), c, m]),
 		linkRests: meta.rests.filter(([, k]) => k === 'link').map(([t, , el]) => [+(t - meta.start).toFixed(2), el]),
 		end: meta.endState,
+		capture,
+		fallback,
 		lint,
 	};
 	fs.writeFileSync(path.join(rehearseDir, 'rehearsal.json'), JSON.stringify(summary, null, 1));
@@ -198,7 +227,8 @@ await encodeTake(meta, best.dir, outFile);
 const info = probe(outFile);
 const length = lengthRange(config, clip);
 const checks = runChecks(meta, info, { length, file: outFile });
-if (meta.pageShotAt) {
+// Headless frames are the page alone, so nothing else can be in them.
+if (meta.pageShotAt && capture !== 'headless') {
 	const first = meta.frames[0].ts;
 	const regions = foreignUi(path.join(best.dir, meta.file), meta.pageShotAt - first + 0.1, path.join(best.dir, 'page-start.png'), meta.viewport);
 	if (regions) checks.splice(1, 0, { id: 'foreign-ui', rule: 'Content 4: nothing on screen but the page (no browser bars, bubbles or notifications)', status: regions.length ? 'fail' : 'pass', detail: regions.length ? `the recording differs from the page at the ${regions.join(', ')}: look at frames/start.png` : 'the first frame matches the page', retry: false });
@@ -212,6 +242,10 @@ if (site) {
 		issues = [`Couldn't read the site's identity: ${e.message.split('\n')[0]}`];
 	}
 	checks.push({ id: 'site-identity', rule: 'The demo site 5: site name, logo and avatars', status: issues.length ? 'warn' : 'pass', detail: issues.join(' ') || 'the site has its own name and a logo, and the persona has an avatar', retry: false });
+}
+if (fallback) {
+	checks.unshift({ id: 'capture-fallback', rule: 'Capture: recorded headless, not from the screen', status: 'warn', retry: false,
+		detail: `screen capture couldn't run (${fallback.problems.map((p) => p.detail).join('; ')}). Only the page is in the picture: system menus, file pickers and file drags show as drawn stand-ins; browser chrome and other apps can't appear. The fixes are in the .take.json under "fallback".` });
 }
 if (lint.length) checks.push({ id: 'clip-source', rule: 'Clip source', status: 'warn', detail: lint.join(' '), retry: false });
 
@@ -235,6 +269,7 @@ const summary = {
 	cursorStart: meta.cursorStart,
 	aspect,
 	capture,
+	fallback,
 	output: info,
 	length,
 	steps: meta.markers.filter(([, l]) => !['start', 'end'].includes(l)).map(([ts, l]) => [at(ts), l]),
@@ -250,4 +285,8 @@ fs.rmSync(takesDir, { recursive: true, force: true });
 console.log(`\nwrote ${path.relative(root, outFile)}: ${info.duration} s, ${info.size}, ${info.fps} fps, ${(fs.statSync(outFile).size / 1e6).toFixed(1)} MB`);
 console.log(`checks:\n${formatChecks(checks)}`);
 console.log(`review: ${path.relative(root, reviewDir)}/ (contact.jpg, frames/, NOTES.draft.md)`);
+if (fallback) {
+	console.log(`\nRecorded headless, because screen capture can't run here. To record from the screen:`);
+	for (const p of fallback.problems) console.log(`  - ${p.detail}.${p.fix ? `\n    ${p.fix}` : ''}`);
+}
 process.exit(failed(checks).length ? 2 : 0);

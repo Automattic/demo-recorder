@@ -1,6 +1,6 @@
-// One recording take: a headed Chromium (or the WordPress Studio app) at a real 2x scale factor,
-// a cursor that moves like a hand and is drawn onto the frames afterwards, and 60 fps
-// ScreenCaptureKit capture.
+// One recording take: Chromium (or the WordPress Studio app) at a real 2x scale factor, a cursor
+// that moves like a hand and is drawn onto the frames afterwards, and 60 fps capture: of the
+// screen (ScreenCaptureKit), or headless, from Chromium's own frames (no screen needed).
 //
 // Clips get a Take and call its methods: click, type, setValue, drag, tapKey, wheel, pause...
 // The rules of the standard that can be code are code here: rhythm typing, the analog-control
@@ -13,6 +13,8 @@ import { execFileSync } from 'node:child_process';
 import { humanPath, rng } from './motion.mjs';
 import { ScreenCapture, contentRect, windowSpec } from './screencap.mjs';
 import { connectStudio, frameWindow } from './studio.mjs';
+import { Screencast } from './screencast.mjs';
+import { FONT, menuLayout, cardLayout, describeStandIns } from './standins.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => Date.now() / 1000;
@@ -69,12 +71,46 @@ export function findSlider(el) {
 	return null;
 }
 
+// Runs in the page: a drag event at a point, on whatever is there (looking into same-origin
+// iframes), with the file prepared in window.__demoDrag. Sends dragenter and dragleave as the
+// element under the point changes, the way a real drag does.
+export function dragEvent([[x0, y0], type]) {
+	const st = window.__demoDrag;
+	if (!st) return null;
+	let x = x0;
+	let y = y0;
+	let doc = document;
+	let el = doc.elementFromPoint(x, y);
+	for (let depth = 0; el && /^(IFRAME|FRAME)$/.test(el.tagName) && depth < 4; depth++) {
+		let inner = null;
+		try {
+			inner = el.contentDocument;
+		} catch {}
+		if (!inner) break;
+		const r = el.getBoundingClientRect();
+		x -= r.left;
+		y -= r.top;
+		doc = inner;
+		el = doc.elementFromPoint(x, y);
+	}
+	if (!el) return null;
+	const make = (t) => new doc.defaultView.DragEvent(t, { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, dataTransfer: st.dt });
+	if (st.el !== el) {
+		if (st.el) st.el.dispatchEvent(make('dragleave'));
+		el.dispatchEvent(make('dragenter'));
+		st.el = el;
+	}
+	el.dispatchEvent(make(type));
+	if (type === 'drop') window.__demoDrag = null;
+	return el.tagName;
+}
+
 export class Take {
 	/**
 	 * @param {object} o
 	 * @param {number} o.seed        drives every random choice, so a take can be repeated
 	 * @param {{width:number,height:number}} o.viewport  CSS px; always rendered at 2x
-	 * @param {'window'|'region'} o.capture
+	 * @param {'window'|'region'|'headless'} o.capture
 	 * @param {object} [o.site]      a WordPressSite, for logged-in cookies
 	 * @param {number[]} [o.start]   a cursor start to reuse from an earlier take
 	 * @param {number} [o.studioPort]
@@ -99,13 +135,19 @@ export class Take {
 		this.rests = []; // [ts, kind, el] where the cursor came to rest
 		this.warnings = []; // [ts, code, message]: rule breaks the guard rails caught
 		this.hoverReveals = []; // { at, el }: moves to controls that were hidden until hover
+		this.overlays = []; // stand-ins the encode draws: menus, file cards (lib/standins.mjs)
 		this.shots = 0;
 	}
 
 	// ---- opening ----------------------------------------------------------------
 
+	get headless() {
+		return this.captureMode === 'headless';
+	}
+
 	async open(url) {
 		const { width, height } = this.viewport;
+		const headless = this.headless;
 		// A throwaway profile with translation off: on a Mac whose language isn't English, Chromium
 		// offers to translate every page, and the offer shows in the recording. (The Translate
 		// feature flag alone stopped working in newer Chromium.)
@@ -118,15 +160,16 @@ export class Take {
 			browser: { has_seen_welcome_page: true },
 		}));
 		this.context = await chromium.launchPersistentContext(this.profile, {
-			headless: false,
+			headless,
 			channel: 'chromium',
-			viewport: null,
+			// Headless: the page is exactly the viewport, at 2x. On screen: the window is sized to fit.
+			viewport: headless ? { width, height } : null,
+			...(headless ? { deviceScaleFactor: 2 } : {}),
 			locale: 'en-US',
 			env: { ...process.env, LANG: 'en_US.UTF-8' },
 			args: [
 				'--force-device-scale-factor=2',
-				`--window-size=${width},${height + 87}`,
-				'--window-position=0,0',
+				...(headless ? [`--window-size=${width},${height}`] : [`--window-size=${width},${height + 87}`, '--window-position=0,0']),
 				'--hide-scrollbars',
 				'--lang=en-US',
 				'--accept-lang=en-US',
@@ -168,6 +211,10 @@ export class Take {
 		const { width, height } = this.viewport;
 		const measure = () => this.page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]);
 		let vp = await measure();
+		if (this.headless) {
+			if (vp[0] !== width || vp[1] !== height || vp[2] !== 2) throw new Error(`The headless page is ${vp[0]} x ${vp[1]} at ${vp[2]}x, not ${width} x ${height} at 2x.`);
+			return;
+		}
 		if (vp[0] !== width || vp[1] !== height) {
 			const cdp = await this.context.newCDPSession(this.page);
 			const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget');
@@ -182,6 +229,7 @@ export class Take {
 
 	// Attach to the running WordPress Studio app instead of launching Chromium (AI demos).
 	async attachStudio() {
+		if (this.headless) throw new Error('The WordPress Studio app can only be recorded from the screen: headless capture records a web page. Use capture "region" for this clip (it needs Screen Recording permission; see /demo-setup).');
 		const { browser, context, ui } = await connectStudio(this.studioPort);
 		this.browser = browser;
 		this.context = context;
@@ -395,10 +443,11 @@ export class Take {
 		// arrives: real mouse events mid-move made the editor run hover handling on every block the
 		// cursor crossed.
 		await this._animate(points, duration);
-		await this.page.mouse.move(to[0], to[1]);
+		// `real: false`: only the drawn cursor moves (over a stand-in, which the page knows nothing of).
+		if (opts.real !== false) await this.page.mouse.move(to[0], to[1]);
 		this.motion.push([t0, now()]);
 		this.pos = to;
-		if (this._inFrame(to)) {
+		if (opts.real !== false && this._inFrame(to)) {
 			const [k] = await this.probe([to]).catch(() => [{ kind: 'none' }]);
 			this.rests.push([now(), k.kind, k.el]);
 		}
@@ -410,6 +459,9 @@ export class Take {
 	}
 
 	async click(target, opts = {}) {
+		if (this.headless && target?.evaluate && (await target.evaluate((el) => el.tagName === 'SELECT', null, { timeout: 2000 }).catch(() => false))) {
+			this.warn('native-menu', `Clicked a dropdown (${target}): its menu is drawn by the system, outside the page, so a headless recording can't show it. Use take.pickOption().`);
+		}
 		if (target) await this.moveTo(target, opts);
 		await sleep(110 + this.rand() * 120); // the small settle before a click
 		const shot = this.rehearse ? await this._shot('before') : null;
@@ -722,6 +774,178 @@ export class Take {
 		this.mark('drag');
 	}
 
+	// ---- stand-ins ------------------------------------------------------------------
+	// What the system draws outside the page (a dropdown's menu, a file picker, a file dragged in)
+	// is drawn by the encode instead, abstract and in the keycaps' style (lib/standins.mjs). Each one
+	// is listed in the review, so it's never passed off as the real thing.
+
+	async _textWidths(texts) {
+		return this.page.evaluate(([font, list]) => {
+			const c = document.createElement('canvas').getContext('2d');
+			c.font = font;
+			return list.map((t) => c.measureText(t).width);
+		}, [FONT, texts]);
+	}
+
+	// A point on a stand-in's row, where a hand would land: toward the text, not dead centre.
+	_rowPoint(r) {
+		return [Math.round(r.x + Math.min(r.w * 0.45, 40 + this.rand() * 70)), Math.round(r.y + r.h / 2 + (this.rand() - 0.5) * 8)];
+	}
+
+	// A drawn click: the cursor presses, the page gets nothing.
+	async _drawnClick() {
+		await sleep(110 + this.rand() * 120);
+		this._press(true);
+		await sleep(70 + this.rand() * 40);
+		this._press(false);
+		this.mark('click');
+	}
+
+	// Pick from a choice of rows on a drawn menu: the menu appears, the cursor goes to the row and
+	// clicks, the menu fades. Returns the overlay; `apply` runs at the click.
+	async _menu({ anchor, items, chosen, icon = false, what, apply, pause = 520 }) {
+		const widths = await this._textWidths(items);
+		const { box, rows } = menuLayout({ anchor, widths, viewport: this.viewport, icon, minWidth: anchor ? undefined : 360 });
+		const ov = { kind: 'menu', t0: now(), t1: null, box, rows, items, icon, chosen, clickAt: null, what };
+		this.overlays.push(ov);
+		await this.pause(pause);
+		const p = this._rowPoint(rows[chosen]);
+		await this._moveTo(p, { real: false });
+		await sleep(110 + this.rand() * 120);
+		this._press(true);
+		ov.clickAt = now();
+		await sleep(70 + this.rand() * 40);
+		this._press(false);
+		this.mark('click');
+		await apply?.();
+		await sleep(160 + this.rand() * 80); // the chosen row stays lit a moment
+		ov.t1 = now();
+		// The real mouse joins the drawn cursor once the menu has gone.
+		await sleep(180);
+		await this.page.mouse.move(p[0], p[1]);
+		return ov;
+	}
+
+	/**
+	 * Choose an option in a native dropdown (<select>). Its real menu is drawn by the system,
+	 * outside the page, so a drawn stand-in shows the options instead; the page gets the real
+	 * choice (input and change events). `value` is the option's value or its label.
+	 *   await take.pickOption(page.getByLabel('Visibility'), 'Team only')
+	 */
+	async pickOption(select, value, { pause } = {}) {
+		const info = await select.evaluate((el) => ({
+			tag: el.tagName,
+			options: el.tagName === 'SELECT' ? [...el.options].map((o) => ({ label: (o.label || o.textContent).trim(), value: o.value, disabled: o.disabled })) : [],
+			name: el.getAttribute('aria-label') || el.labels?.[0]?.textContent.trim() || el.name || el.id || 'a dropdown',
+		}));
+		if (info.tag !== 'SELECT') throw new Error(`pickOption() is for a native <select>; ${select} is a <${info.tag.toLowerCase()}>. Click a custom dropdown like any control.`);
+		const chosen = info.options.findIndex((o) => o.value === String(value) || o.label === String(value));
+		if (chosen < 0) throw new Error(`No option "${value}" in ${info.name}: ${info.options.map((o) => o.label).join(', ')}`);
+		await this.moveTo(select, { jitter: 0.12 });
+		await this._drawnClick();
+		await select.focus().catch(() => {});
+		const anchor = await select.boundingBox();
+		await this._menu({
+			anchor,
+			items: info.options.map((o) => o.label),
+			chosen,
+			what: `the menu of the "${info.name}" dropdown`,
+			apply: () => select.selectOption(info.options[chosen].value),
+			pause,
+		});
+		this.mark('pickOption');
+	}
+
+	/**
+	 * Choose a file through a file picker: the clip clicks what opens it, a drawn picker lists the
+	 * files, the cursor picks one. The page gets the real file. `others` are names listed beside it.
+	 *   await take.chooseFile(page.getByRole('button', { name: 'Upload' }), 'site/files/cover.jpg', { others: ['notes.txt'] })
+	 */
+	async chooseFile(trigger, file, { others = [], pause } = {}) {
+		const name = path.basename(file);
+		const items = [...new Set([...others, name])].sort((a, b) => a.localeCompare(b));
+		const chooser = this.page.waitForEvent('filechooser', { timeout: 8000 });
+		await this.click(trigger);
+		const fc = await chooser;
+		await this._menu({ anchor: null, items, chosen: items.indexOf(name), icon: true, what: `a file picker (${name})`, apply: () => fc.setFiles(file), pause });
+		this.mark('chooseFile');
+	}
+
+	/**
+	 * Drag a file in from outside the page and drop it on `target`: the cursor leaves the frame,
+	 * comes back holding a drawn file card, and drops it. The page gets real drag events with the
+	 * file (dragenter, dragover along the way, drop). It leaves through the edge nearest the target
+	 * (left, right or bottom: files come from beside or below, never through the top), or `from`.
+	 *   await take.dropFile(page.locator('.drop-zone'), 'site/files/cover.jpg')
+	 */
+	async dropFile(target, file, { from = 'auto', hover = 450 } = {}) {
+		const name = path.basename(file);
+		const ext = path.extname(name).slice(1).toLowerCase();
+		const mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json', mp4: 'video/mp4', mov: 'video/quicktime', mp3: 'audio/mpeg', zip: 'application/zip' }[ext] || 'application/octet-stream';
+		await this.page.evaluate(([b64, n, type]) => {
+			const bin = atob(b64);
+			const u = new Uint8Array(bin.length);
+			for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+			const dt = new DataTransfer();
+			dt.items.add(new File([u], n, { type }));
+			window.__demoDrag = { dt, el: null };
+		}, [fs.readFileSync(file).toString('base64'), name, mime]);
+		const fire = (p, type) => this.page.evaluate(dragEvent, [p, type]).catch(() => null);
+		const { width, height } = this.viewport;
+		const to = await this.pointOf(target, { jitter: 0.1 });
+		if (from === 'auto') from = [['left', to[0]], ['right', width - to[0]], ['bottom', height - to[1]]].sort((a, b) => a[1] - b[1])[0][0];
+		// Well outside the frame, level with the target, so nothing of the cursor shows while it's away.
+		const OUT = 140;
+		const out = from === 'left' ? [-OUT, to[1]] : from === 'bottom' ? [to[0], height + OUT] : from === 'top' ? [to[0], -OUT] : [width + OUT, to[1]];
+		// Off to fetch the file: the hand leaves the frame, picks it up, and comes back holding it.
+		await this._moveTo(out, { real: false, noHesitate: true });
+		await sleep(380 + this.rand() * 260);
+		this._press(true);
+		// The card hangs centred under the pointer, as if held, so it never leads the cursor in.
+		const card = cardLayout((await this._textWidths([name]))[0]);
+		const ov = { kind: 'file', t0: now(), t1: null, name, w: card.w, h: card.h, follow: [-Math.round(card.w / 2), 22], what: `a file dragged in from outside the page (${name})` };
+		this.overlays.push(ov);
+		await sleep(160);
+		// Drag events follow the drawn cursor while it's over the page, so drop zones light up on cue.
+		let moving = true;
+		const tracker = (async () => {
+			while (moving) {
+				await sleep(60);
+				const p = this._drawnPos();
+				if (p && this._inFrame(p)) await fire(p, 'dragover');
+			}
+		})();
+		await this._moveTo(to, { real: false, noHesitate: true, speed: 0.85 });
+		moving = false;
+		await tracker;
+		await fire(to, 'dragover');
+		await sleep(hover);
+		await fire(to, 'drop');
+		this._press(false);
+		ov.t1 = now();
+		this.mark('drop');
+		await sleep(200);
+		await this.page.mouse.move(to[0], to[1]);
+		this.mark('dropFile');
+	}
+
+	// Where the drawn cursor is right now, from the track (it can be mid-move).
+	_drawnPos() {
+		const T = now();
+		let pos = null;
+		for (const e of this.track) {
+			if ('t' in e) {
+				if (e.t > T) break;
+				pos = [e.x, e.y];
+			} else {
+				if (e.t0 > T) break;
+				const k = e.dur > 0 ? Math.min(1, (T - e.t0) / e.dur) : 1;
+				pos = e.points[Math.min(e.points.length - 1, Math.round(k * (e.points.length - 1)))];
+			}
+		}
+		return pos;
+	}
+
 	// Mark a stretch (usually the AI working) that the encode plays back faster, so it lasts about
 	// `targetSeconds` in the clip (STANDARD, AI demos 2).
 	compressFrom() {
@@ -744,6 +968,14 @@ export class Take {
 		fs.mkdirSync(dir, { recursive: true });
 		this.dir = dir;
 		if (this.rehearse) {
+			this.startTs = now();
+			this.mark('start');
+			return;
+		}
+		if (this.headless) {
+			this.cast = new Screencast(this.context, this.page, dir, this.viewport);
+			await this.cast.start();
+			await sleep(150);
 			this.startTs = now();
 			this.mark('start');
 			return;
@@ -784,14 +1016,14 @@ export class Take {
 		let dropped = 0;
 		if (!this.rehearse) {
 			await sleep(100);
-			const r = await this.screen.stop();
+			const r = this.headless ? await this.cast.stop(this.endTs) : await this.screen.stop();
 			frames = r.frames.map((ts) => ({ ts }));
 			dropped = r.dropped;
 		}
 		const end = this.pos && this._inFrame(this.pos) ? (await this.probe([this.pos]).catch(() => [{ kind: 'none' }]))[0] : { kind: 'out' };
 		const meta = {
 			version: 1,
-			file: 'capture.mov',
+			file: this.headless ? 'frames.ffconcat' : 'capture.mov',
 			frames,
 			dropped,
 			start: this.startTs,
@@ -805,6 +1037,8 @@ export class Take {
 			rests: this.rests,
 			warnings: this.warnings,
 			hoverReveals: this.hoverReveals,
+			overlays: this.overlays,
+			standIns: describeStandIns(this.overlays),
 			cursor: { track: this.track, presses: this.presses },
 			keys: this.keys,
 			compress: this.compress,
